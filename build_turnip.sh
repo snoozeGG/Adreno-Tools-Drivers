@@ -13,6 +13,10 @@ NDK="$WORKDIR/$NDKVER/toolchains/llvm/prebuilt/linux-x86_64/bin"
 MIN_API=28
 MESA_COMMIT="${MESA_COMMIT:-}"
 
+# S25 / One UI bleeding-fix toggles (1 = skip patch, 0 = apply patch)
+DISABLE_MUTABLE_UBWC="${DISABLE_MUTABLE_UBWC:-1}"
+DISABLE_SWAPCHAIN_UBWC="${DISABLE_SWAPCHAIN_UBWC:-1}"
+
 log() { echo -e "${green}$*${nocolor}"; }
 die() { echo -e "${red}$*${nocolor}" >&2; exit 1; }
 
@@ -59,23 +63,38 @@ apply_unified_patches() {
     apply_patch a8xx/0001-device-compatibility.patch
     for script in a8xx/apply_a8xx_gpus.py a8xx/a8xx_gpu_ids.py \
                   a7xx/apply_a7xx_gen1_quirks.py \
-                  android/fix_gralloc_flushall.py android/add_aimapper_gralloc.py \
-                  android/add_ubwc_swapchain_usage.py; do
+                  android/fix_gralloc_flushall.py android/add_aimapper_gralloc.py; do
         python3 -B "$REPO_ROOT/patches/$script"
     done
+
+    if [ "$DISABLE_SWAPCHAIN_UBWC" != "1" ]; then
+        python3 -B "$REPO_ROOT/patches/android/add_ubwc_swapchain_usage.py"
+    else
+        log "Skipping android/add_ubwc_swapchain_usage.py (S25 One UI bleeding fix)"
+    fi
 
     for patch_file in "$REPO_ROOT"/patches/a8xx/mesh-and-compute/*.patch; do
         apply_patch "a8xx/mesh-and-compute/$(basename "$patch_file")"
     done
     apply_patch a8xx/0002-scope-pipeline-and-mesh-to-a8xx.patch
-    apply_patch a7xx/0001-oneui-ubwc-hint.patch
+
+    if [ "$DISABLE_SWAPCHAIN_UBWC" != "1" ]; then
+        apply_patch a7xx/0001-oneui-ubwc-hint.patch
+    else
+        log "Skipping a7xx/0001-oneui-ubwc-hint.patch (paired with swapchain UBWC)"
+    fi
+
     apply_patch a6xx/0001-revert-d32s8-late-z-workaround.patch
     apply_patch a6xx/0002-kgsl-context-recovery.patch
-    apply_patch common/tu-vauzi-mutable-ubwc.patch
-    python3 -B "$REPO_ROOT/patches/a8xx/restore_gen8_profiles.py"
+
+    if [ "$DISABLE_MUTABLE_UBWC" != "1" ]; then
+        apply_patch common/tu-vauzi-mutable-ubwc.patch
+    else
+        log "Skipping common/tu-vauzi-mutable-ubwc.patch (2D/loading screen bleeding fix)"
+    fi
 
     for script in a8xx/apply_a8xx_cat4_rpt.py a8xx/a8xx_resolve_cr_cntl.py \
-                  a8xx/a8xx_lrz_color_mask.py; do
+                  a8xx/a8xx_lrz_color_mask.py a8xx/process_heap_usage.py; do
         python3 -B "$REPO_ROOT/patches/$script"
     done
 
@@ -83,7 +102,7 @@ apply_unified_patches() {
     grep -Fq 'name="Adreno (TM) 825"' src/freedreno/common/freedreno_devices.py
     grep -Fq '0x44041430' src/freedreno/common/freedreno_devices.py
     grep -Fq '0x44051431' src/freedreno/common/freedreno_devices.py
-    grep -Fq 'vk_memory_budget_used(physical_device->memory_budget, 0)' src/freedreno/vulkan/tu_device.cc
+    grep -Fq 'tu_process_heap_used' src/freedreno/vulkan/tu_device.cc
     python3 -m py_compile src/freedreno/common/freedreno_devices.py
 }
 
@@ -121,8 +140,8 @@ build_android() {
     cat > android-aarch64.txt <<EOF
 [binaries]
 ar = '$NDK/llvm-ar'
-c = ['$NDK/aarch64-linux-android${cver}-clang']
-cpp = ['$NDK/aarch64-linux-android${cver}-clang++', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '--start-no-unused-arguments', '-static-libstdc++', '--end-no-unused-arguments']
+c = ['$NDK/aarch64-linux-android${cver}-clang', '-march=armv8.4-a+fp16+dotprod+rcpc']
+cpp = ['$NDK/aarch64-linux-android${cver}-clang++', '-march=armv8.4-a+fp16+dotprod+rcpc', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '--start-no-unused-arguments', '-static-libstdc++', '--end-no-unused-arguments']
 c_ld = '$NDK/ld.lld'
 cpp_ld = '$NDK/ld.lld'
 strip = '$NDK/llvm-strip'
@@ -158,6 +177,10 @@ EOF
         --prefix "$INSTALL_DIR" \
         --libdir lib \
         -Dbuildtype=release \
+        -Doptimization=3 \
+        -Db_ndebug=true \
+        -Db_lto=true \
+        -Db_lto_mode=thin \
         -Dstrip=true \
         -Dplatforms=android \
         -Dvideo-codecs= \
@@ -191,10 +214,10 @@ from pathlib import Path
 commit, header_version, min_api, output = sys.argv[1:]
 meta = {
     "schemaVersion": 1,
-    "name": "Turnip v27.0.0-R3",
-    "description": f"Mesa {commit}",
-    "author": "StevenMXZ",
-    "packageVersion": "R2",
+    "name": "Turnip v27.0.0-R3 (S25 MHR)",
+    "description": f"Mesa {commit} - S25 ThinLTO + UBWC bleed fix",
+    "author": "StevenMXZ (S25 mod)",
+    "packageVersion": "R3-S25",
     "vendor": "Mesa",
     "driverVersion": f"Vulkan 1.4.{header_version}",
     "minApi": int(min_api),
