@@ -179,8 +179,6 @@ EOF
         -Dbuildtype=release \
         -Doptimization=3 \
         -Db_ndebug=true \
-        -Db_lto=true \
-        -Db_lto_mode=thin \
         -Dstrip=true \
         -Dplatforms=android \
         -Dvideo-codecs= \
